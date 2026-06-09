@@ -1,0 +1,56 @@
+# Environment
+.env
+
+# Node
+node_modules/
+npm-debug.log*
+
+# Vite build output
+frontend/dist/
+
+# Terraform state & sensitive files
+terraform/.terraform/
+terraform/.terraform.lock.hcl
+terraform/terraform.tfstate
+terraform/terraform.tfstate.backup
+terraform/*.tfstate
+terraform/*.tfstate.*
+terraform/terraform.tfvars
+terraform/*.auto.tfvars
+terraform/cloud-init.yml
+
+# Ansible retry files
+ansible/*.retry
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Editor
+.vscode/
+.idea/
+*.swp
+
+# Secrets and keys
+*.pem
+*.key
+multipass_key*
+.env
+**/.env
+
+# Terraform state and secrets
+**/.terraform/*
+*.tfstate
+*.tfstate.*
+terraform.tfvars
+*.tfvars
+terraform/cloud-init.yml
+
+# Ansible
+*.retry
+
+# AI tooling artifacts
+.claude/
+CLAUDE.md
+AGENTS.md
+memory/

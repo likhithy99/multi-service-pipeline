@@ -1,0 +1,12 @@
+# Copy this file to terraform.tfvars and fill in your values.
+# terraform.tfvars is git-ignored — never commit real keys.
+
+vm_name    = "app-server"
+vm_image   = "22.04"
+vm_cpus    = 2
+vm_memory  = "2G"
+vm_disk    = "10G"
+
+# Paste the CONTENTS of your public key (not the file path):
+#   cat ~/.ssh/multipass_key.pub
+ssh_public_key = "ssh-ed25519 AAAA... your-email@example.com"

@@ -1,0 +1,14 @@
+# Terraform state — may contain secrets; never commit
+.terraform/
+.terraform.lock.hcl
+terraform.tfstate
+terraform.tfstate.backup
+*.tfstate
+*.tfstate.*
+
+# Rendered cloud-init file contains the SSH public key
+cloud-init.yml
+
+# Local variable overrides
+terraform.tfvars
+*.auto.tfvars

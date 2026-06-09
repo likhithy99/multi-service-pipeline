@@ -1,0 +1,8 @@
+---
+- name: Restart app stack
+  ansible.builtin.shell: |
+    docker compose -p {{ compose_project_name }} restart
+  args:
+    chdir: "{{ app_dir }}"
+  become: true
+  become_user: ubuntu

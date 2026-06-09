@@ -1,0 +1,138 @@
+name: CI
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Runs on every push and on pull requests to any branch.
+# Steps:
+#   1. Build both Docker images (with layer cache via GitHub Actions Cache API)
+#   2. Spin up the full Compose stack
+#   3. Wait for all health checks to pass
+#   4. Run CRUD smoke tests against the live stack
+#   5. Tear everything down
+#
+# This proves that every pushed commit produces working images — not just that
+# the code compiles, but that the whole system actually starts and responds.
+# ─────────────────────────────────────────────────────────────────────────────
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+    branches: ["**"]
+
+jobs:
+  build-and-smoke-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      # ── 1. Checkout ──────────────────────────────────────────────────────────
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      # ── 2. Docker Buildx (needed for cache support) ──────────────────────────
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      # ── 3. Build frontend image ──────────────────────────────────────────────
+      # Multi-stage: Node 20 → npm build → nginx:alpine serving static files.
+      # --load makes the image available to docker compose on this runner.
+      - name: Build frontend image
+        uses: docker/build-push-action@v5
+        with:
+          context: ./frontend
+          push: false
+          load: true
+          tags: multi-service-pipeline-frontend:latest
+          # GHA cache keeps layer blobs across runs — dramatically speeds up rebuilds
+          cache-from: type=gha,scope=frontend
+          cache-to: type=gha,mode=max,scope=frontend
+
+      # ── 4. Build API image ────────────────────────────────────────────────────
+      - name: Build API image
+        uses: docker/build-push-action@v5
+        with:
+          context: ./api
+          push: false
+          load: true
+          tags: multi-service-pipeline-api:latest
+          cache-from: type=gha,scope=api
+          cache-to: type=gha,mode=max,scope=api
+
+      # ── 5. Start the full stack ───────────────────────────────────────────────
+      # Uses the images just built above; mongo/redis are pulled from Docker Hub.
+      - name: Start Compose stack
+        run: docker compose up -d
+
+      # ── 6. Wait for health ────────────────────────────────────────────────────
+      # Polls the nginx-proxied /health endpoint. Dumps logs on timeout so
+      # failures are debuggable in the Actions UI.
+      - name: Wait for stack to become healthy
+        run: |
+          echo "Waiting for /health to respond..."
+          TIMEOUT=120
+          ELAPSED=0
+          until curl -sf http://localhost:8090/health > /dev/null 2>&1; do
+            if [ "$ELAPSED" -ge "$TIMEOUT" ]; then
+              echo "Timed out after ${TIMEOUT}s — dumping logs:"
+              docker compose logs
+              exit 1
+            fi
+            echo "  ${ELAPSED}s elapsed — retrying in 5s..."
+            sleep 5
+            ELAPSED=$((ELAPSED + 5))
+          done
+          echo "Stack is healthy after ${ELAPSED}s."
+
+      # ── 7. Smoke tests ────────────────────────────────────────────────────────
+      # Exercises every API endpoint: create → list → get → update → delete.
+      # curl -f makes curl exit non-zero on 4xx/5xx, so any API error fails CI.
+      - name: Smoke test — health endpoint
+        run: |
+          echo "=== GET /health ==="
+          curl -sf http://localhost:8090/health | jq .
+          echo ""
+
+      - name: Smoke test — full CRUD lifecycle
+        run: |
+          echo "=== POST /api/todos ==="
+          RESPONSE=$(curl -sf -X POST http://localhost:8090/api/todos \
+            -H "Content-Type: application/json" \
+            -d '{"title":"CI smoke test todo"}')
+          echo "$RESPONSE" | jq .
+          ID=$(echo "$RESPONSE" | jq -r '._id')
+          echo "Created ID: $ID"
+
+          echo ""
+          echo "=== GET /api/todos ==="
+          curl -sf http://localhost:8090/api/todos | jq .
+
+          echo ""
+          echo "=== GET /api/todos/:id ==="
+          curl -sf "http://localhost:8090/api/todos/$ID" | jq .
+
+          echo ""
+          echo "=== PUT /api/todos/:id ==="
+          curl -sf -X PUT "http://localhost:8090/api/todos/$ID" \
+            -H "Content-Type: application/json" \
+            -d '{"title":"CI smoke test todo","completed":true}' | jq .
+
+          echo ""
+          echo "=== DELETE /api/todos/:id ==="
+          curl -sf -X DELETE "http://localhost:8090/api/todos/$ID" | jq .
+
+          echo ""
+          echo "=== Verify empty list ==="
+          LIST=$(curl -sf http://localhost:8090/api/todos)
+          echo "$LIST" | jq .
+          COUNT=$(echo "$LIST" | jq 'length')
+          if [ "$COUNT" -ne "0" ]; then
+            echo "ERROR: Expected empty list after delete, got $COUNT items"
+            exit 1
+          fi
+          echo "All smoke tests passed."
+
+      # ── 8. Tear down ─────────────────────────────────────────────────────────
+      # always() ensures cleanup even if a previous step fails
+      - name: Tear down Compose stack
+        if: always()
+        run: docker compose down -v

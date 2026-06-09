@@ -1,0 +1,31 @@
+---
+# ─────────────────────────────────────────────────────────────────────────────
+# site.yml — master playbook
+#
+# Runs all three roles in order:
+#   base   — OS hardening, packages, fail2ban
+#   docker — Docker CE + Compose plugin
+#   app    — deploy & start the docker-compose stack
+#
+# Run the full playbook:
+#   ansible-playbook site.yml -e "server_ip=<vm_ip>"
+#
+# Run only specific roles via tags:
+#   ansible-playbook site.yml -e "server_ip=<vm_ip>" --tags base
+#   ansible-playbook site.yml -e "server_ip=<vm_ip>" --tags docker
+#   ansible-playbook site.yml -e "server_ip=<vm_ip>" --tags app
+#   ansible-playbook site.yml -e "server_ip=<vm_ip>" --tags deploy
+# ─────────────────────────────────────────────────────────────────────────────
+- name: Configure and deploy multi-service pipeline
+  hosts: all
+  become: true
+
+  roles:
+    - role: base
+      tags: [base]
+
+    - role: docker
+      tags: [docker]
+
+    - role: app
+      tags: [app]

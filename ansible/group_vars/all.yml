@@ -1,0 +1,6 @@
+---
+# Remote path where the project is deployed
+app_dir: /opt/multi-service-pipeline
+
+# Docker Compose project name (matches the name: field in docker-compose.yml)
+compose_project_name: multi-service-pipeline

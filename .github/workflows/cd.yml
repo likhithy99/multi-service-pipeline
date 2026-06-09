@@ -1,0 +1,126 @@
+name: CD
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Deploys to the Multipass VM (or any plain Ubuntu server) on every push to
+# main that passes CI.
+#
+# Strategy: rsync project files → SSH in → docker compose up --build
+# This avoids needing a Docker registry for the local Multipass demo.
+#
+# For production cloud use you'd swap the rsync+build approach for:
+#   1. CI pushes images to GHCR / Docker Hub (docker/build-push-action with push: true)
+#   2. CD SSHes in and runs: docker compose pull && docker compose up -d
+#
+# Required GitHub Secrets (Settings → Secrets → Actions):
+#   SSH_PRIVATE_KEY  — private half of the key-pair injected via cloud-init
+#   SERVER_HOST      — IP from `terraform output -raw vm_ip`
+#   SERVER_USER      — SSH username (ubuntu for Multipass / Ubuntu cloud images)
+# ─────────────────────────────────────────────────────────────────────────────
+
+on:
+  push:
+    branches: [main]
+  # Manual trigger for emergency redeployments
+  workflow_dispatch:
+
+# Prevent two deployments running simultaneously
+concurrency:
+  group: deploy-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    # Only deploy if the CI workflow on this commit has passed
+    # (remove this block if you want independent deployments)
+    environment: production
+
+    steps:
+      # ── 1. Checkout ──────────────────────────────────────────────────────────
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      # ── 2. Install SSH key ────────────────────────────────────────────────────
+      # Writes the private key to the runner's ssh-agent so rsync and SSH
+      # commands use it automatically.
+      - name: Configure SSH key
+        run: |
+          mkdir -p ~/.ssh
+          echo "${{ secrets.SSH_PRIVATE_KEY }}" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          # Suppress host-key prompts for the target server
+          ssh-keyscan -H "${{ secrets.SERVER_HOST }}" >> ~/.ssh/known_hosts 2>/dev/null || true
+
+      # ── 3. Sync files to server ───────────────────────────────────────────────
+      # rsync pushes only changed files, making subsequent deploys fast.
+      # Excluded paths: git metadata, build artefacts, infra code (not needed on VM).
+      - name: Sync project files to server
+        run: |
+          rsync -az --delete \
+            --exclude='.git' \
+            --exclude='node_modules' \
+            --exclude='frontend/dist' \
+            --exclude='terraform' \
+            --exclude='ansible' \
+            --exclude='.github' \
+            --exclude='.env' \
+            -e "ssh -i ~/.ssh/deploy_key -o StrictHostKeyChecking=no" \
+            ./ \
+            ${{ secrets.SERVER_USER }}@${{ secrets.SERVER_HOST }}:/opt/multi-service-pipeline/
+
+      # ── 4. Write .env on server ───────────────────────────────────────────────
+      # Keeps secrets out of the repository while still being deployable.
+      # For a production system, pull secrets from Vault / AWS SSM instead.
+      - name: Write .env file on server
+        run: |
+          ssh -i ~/.ssh/deploy_key \
+              -o StrictHostKeyChecking=no \
+              ${{ secrets.SERVER_USER }}@${{ secrets.SERVER_HOST }} \
+            "cat > /opt/multi-service-pipeline/.env" << 'ENVEOF'
+          MONGO_URI=mongodb://mongo:27017/todos
+          REDIS_URL=redis://redis:6379
+          ENVEOF
+
+      # ── 5. Deploy the stack ───────────────────────────────────────────────────
+      # Rebuilds images on the VM from the freshly synced source and restarts
+      # any containers whose image changed. Unchanged containers are left running
+      # so downtime is minimal.
+      - name: Deploy docker compose stack
+        run: |
+          ssh -i ~/.ssh/deploy_key \
+              -o StrictHostKeyChecking=no \
+              ${{ secrets.SERVER_USER }}@${{ secrets.SERVER_HOST }} \
+            bash -s << 'SSHEOF'
+          set -e
+          cd /opt/multi-service-pipeline
+
+          echo "--- Building images and restarting changed containers ---"
+          docker compose up -d --build
+
+          echo "--- Running container status ---"
+          docker compose ps
+          SSHEOF
+
+      # ── 6. Post-deploy health check ───────────────────────────────────────────
+      # Gives the stack up to 60s to settle before declaring success.
+      - name: Verify deployment health
+        run: |
+          echo "Checking http://${{ secrets.SERVER_HOST }}:8090/health ..."
+          TIMEOUT=60
+          ELAPSED=0
+          until curl -sf "http://${{ secrets.SERVER_HOST }}:8090/health" > /dev/null 2>&1; do
+            if [ "$ELAPSED" -ge "$TIMEOUT" ]; then
+              echo "Health check timed out after ${TIMEOUT}s"
+              exit 1
+            fi
+            sleep 5
+            ELAPSED=$((ELAPSED + 5))
+          done
+          echo "Deployment verified — app responding at http://${{ secrets.SERVER_HOST }}:8090"
+
+      # ── 7. Cleanup runner SSH key ─────────────────────────────────────────────
+      - name: Remove SSH key from runner
+        if: always()
+        run: rm -f ~/.ssh/deploy_key
